@@ -101,7 +101,7 @@ public without sharing class DeploymentToolCtrl {
     };
 
     // ═══════════════════════════════════════════════════════════
-    // DYNAMIC GITHUB CONNECTION — Fallback: last modified connected
+    // DYNAMIC GITHUB CONNECTION
     // ═══════════════════════════════════════════════════════════
     private static GitHub_Connection__c getActiveGitHubConnection() {
         List<GitHub_Connection__c> conns = [
@@ -141,26 +141,23 @@ public without sharing class DeploymentToolCtrl {
         if (stories.isEmpty()) {
             throw createAuraException('User Story not found.');
         }
-
         if (stories[0].GitHub_Connection__c == null) {
             throw createAuraException(
                 '❌ No GitHub Connection assigned to this User Story. ' +
                 'Please edit the User Story and select a GitHub Connection before deploying.'
             );
         }
-
         if (stories[0].GitHub_Connection__r.Status__c != 'Connected') {
             throw createAuraException(
                 '❌ The GitHub Connection assigned to this User Story is not active. ' +
                 'Please go to GitHub Manager and reconnect it.'
             );
         }
-
         return stories[0].GitHub_Connection__r;
     }
 
     // ═══════════════════════════════════════════════════════════
-    // Get Default Branch Dynamically (main / master / custom)
+    // Get Default Branch Dynamically
     // ═══════════════════════════════════════════════════════════
     private static String getDefaultBranch(String accessToken, String owner, String repo) {
         try {
@@ -260,7 +257,8 @@ public without sharing class DeploymentToolCtrl {
     // Refresh Access Token
     // ═══════════════════════════════════════════════════════════
     @AuraEnabled
-    public static Map<String, String> refreshAccessToken(String refreshToken, String orgType, String orgName) {
+    public static Map<String, String> refreshAccessToken(
+            String refreshToken, String orgType, String orgName) {
         try {
             List<OAuth_Config__mdt> configs = [
                 SELECT Client_Id__c, Client_Secret__c, Callback_Url__c
@@ -269,7 +267,6 @@ public without sharing class DeploymentToolCtrl {
                 AND DeveloperName = :orgName.capitalize()
                 LIMIT 1
             ];
-
             if (configs.isEmpty()) {
                 configs = [
                     SELECT Client_Id__c, Client_Secret__c, Callback_Url__c
@@ -279,10 +276,10 @@ public without sharing class DeploymentToolCtrl {
                 ];
             }
 
-            OAuth_Config__mdt config = configs[0];
-            Boolean isSandbox     = (orgType != null && orgType.toLowerCase() == 'sandbox');
-            String  orgTypeLabel  = isSandbox ? 'Sandbox' : 'Production';
-            String  tokenEndpoint = isSandbox
+            OAuth_Config__mdt config      = configs[0];
+            Boolean           isSandbox   = (orgType != null && orgType.toLowerCase() == 'sandbox');
+            String            orgTypeLabel= isSandbox ? 'Sandbox' : 'Production';
+            String            tokenEndpoint = isSandbox
                 ? 'https://test.salesforce.com/services/oauth2/token'
                 : 'https://login.salesforce.com/services/oauth2/token';
 
@@ -642,21 +639,20 @@ public without sharing class DeploymentToolCtrl {
     }
 
     // ═══════════════════════════════════════════════════════════
-    // ✅ NEW — Get Existing Branch Name for User Story
-    // Returns the branch name from the latest commit of a User Story
+    // Get Existing Branch For User Story
     // ═══════════════════════════════════════════════════════════
     @AuraEnabled(cacheable=false)
     public static String getExistingBranchForUserStory(String userStoryId) {
         try {
             List<Commit__c> commits = [
-    SELECT Branch_Name__c
-    FROM Commit__c
-    WHERE User_Story_Name__c = :userStoryId
-    AND Branch_Name__c != null
-    AND Status__c != 'Obsolete'
-    ORDER BY CreatedDate DESC
-    LIMIT 1
-];
+                SELECT Branch_Name__c
+                FROM Commit__c
+                WHERE User_Story_Name__c = :userStoryId
+                AND Branch_Name__c != null
+                AND Status__c != 'Obsolete'
+                ORDER BY CreatedDate DESC
+                LIMIT 1
+            ];
             if (commits.isEmpty()) return null;
             return commits[0].Branch_Name__c;
         } catch (Exception e) {
@@ -665,89 +661,85 @@ public without sharing class DeploymentToolCtrl {
     }
 
     // ═══════════════════════════════════════════════════════════
-    // ✅ NEW — Delete Feature Branch + Close Open PR
-    // Called when user chooses "Create New Branch" in modal
+    // Delete Feature Branch + Close Open PR
     // ═══════════════════════════════════════════════════════════
     @AuraEnabled
-public static Map<String, Object> deleteFeatureBranchAndClosePR(String branchName, String userStoryId) {
-    try {
-        GitHub_Connection__c conn  = getConnectionFromUserStory(userStoryId);
-        String               owner = conn.Repo_Owner__c;
-        String               repo  = conn.Repo_Name__c;
-        String               token = conn.Access_Token__c;
+    public static Map<String, Object> deleteFeatureBranchAndClosePR(
+            String branchName, String userStoryId) {
+        try {
+            GitHub_Connection__c conn  = getConnectionFromUserStory(userStoryId);
+            String               owner = conn.Repo_Owner__c;
+            String               repo  = conn.Repo_Name__c;
+            String               token = conn.Access_Token__c;
 
-        Integer closedPrCount  = 0;
-        Boolean branchDeleted  = false;
+            Integer closedPrCount = 0;
+            Boolean branchDeleted = false;
 
-        // ── Step 1: Find & close any open PRs for this branch ───────
-        String encodedHead = EncodingUtil.urlEncode(owner + ':' + branchName, 'UTF-8');
-        HttpResponse prRes = githubGet(token,
-            repoPath(owner, repo, '/pulls?state=open&head=' + encodedHead + '&per_page=10'));
-        checkGitHubRateLimit(prRes, 'deleteFeatureBranchAndClosePR - list PRs');
+            String encodedHead = EncodingUtil.urlEncode(owner + ':' + branchName, 'UTF-8');
+            HttpResponse prRes = githubGet(token,
+                repoPath(owner, repo, '/pulls?state=open&head=' + encodedHead + '&per_page=10'));
+            checkGitHubRateLimit(prRes, 'deleteFeatureBranchAndClosePR - list PRs');
 
-        if (prRes.getStatusCode() == 200) {
-            List<Object> prs = (List<Object>) JSON.deserializeUntyped(prRes.getBody());
-            for (Object prObj : prs) {
-                Map<String, Object> pr    = (Map<String, Object>) prObj;
-                Integer             prNum = (Integer) pr.get('number');
-                HttpResponse closeRes = githubPost(token, 'PATCH',
-                    repoPath(owner, repo, '/pulls/' + prNum),
-                    new Map<String, String>{ 'state' => 'closed' });
-                checkGitHubRateLimit(closeRes, 'deleteFeatureBranchAndClosePR - close PR #' + prNum);
-                if (closeRes.getStatusCode() == 200) closedPrCount++;
+            if (prRes.getStatusCode() == 200) {
+                List<Object> prs = (List<Object>) JSON.deserializeUntyped(prRes.getBody());
+                for (Object prObj : prs) {
+                    Map<String, Object> pr    = (Map<String, Object>) prObj;
+                    Integer             prNum = (Integer) pr.get('number');
+                    HttpResponse closeRes = githubPost(token, 'PATCH',
+                        repoPath(owner, repo, '/pulls/' + prNum),
+                        new Map<String, String>{ 'state' => 'closed' });
+                    checkGitHubRateLimit(closeRes, 'deleteFeatureBranchAndClosePR - close PR #' + prNum);
+                    if (closeRes.getStatusCode() == 200) closedPrCount++;
+                }
             }
-        }
 
-        // ── Step 2: Delete the branch ────────────────────────────────
-        HttpRequest delReq = new HttpRequest();
-        delReq.setEndpoint(GITHUB_API_BASE + repoPath(owner, repo, '/git/refs/heads/' + branchName));
-        delReq.setMethod('DELETE');
-        delReq.setHeader('Authorization', 'Bearer ' + token);
-        delReq.setHeader('Accept', 'application/vnd.github+json');
-        delReq.setHeader('X-GitHub-Api-Version', '2022-11-28');
-        delReq.setTimeout(TIMEOUT_MS);
-        HttpResponse delRes = new Http().send(delReq);
-        checkGitHubRateLimit(delRes, 'deleteFeatureBranchAndClosePR - delete branch');
+            HttpRequest delReq = new HttpRequest();
+            delReq.setEndpoint(GITHUB_API_BASE + repoPath(owner, repo, '/git/refs/heads/' + branchName));
+            delReq.setMethod('DELETE');
+            delReq.setHeader('Authorization', 'Bearer ' + token);
+            delReq.setHeader('Accept', 'application/vnd.github+json');
+            delReq.setHeader('X-GitHub-Api-Version', '2022-11-28');
+            delReq.setTimeout(TIMEOUT_MS);
+            HttpResponse delRes = new Http().send(delReq);
+            checkGitHubRateLimit(delRes, 'deleteFeatureBranchAndClosePR - delete branch');
 
-        // 204 = deleted, 422 = branch didn't exist (both are fine)
-        branchDeleted = (delRes.getStatusCode() == 204 || delRes.getStatusCode() == 422);
-        if (!branchDeleted && delRes.getStatusCode() != 404) {
-            throw createAuraException(
-                'Branch deletion failed (' + delRes.getStatusCode() + '): ' + delRes.getBody()
-            );
-        }
-
-        // ── Step 3: ✅ Mark old Commit__c records as obsolete───
-        List<Commit__c> existingCommits = [
-            SELECT Id, Status__c
-            FROM Commit__c
-            WHERE User_Story_Name__c = :userStoryId
-            AND Status__c != 'Obsolete'
-        ];
-        if (!existingCommits.isEmpty()) {
-            for (Commit__c c : existingCommits) {
-                c.Status__c = 'Obsolete';
+            branchDeleted = (delRes.getStatusCode() == 204 || delRes.getStatusCode() == 422);
+            if (!branchDeleted && delRes.getStatusCode() != 404) {
+                throw createAuraException(
+                    'Branch deletion failed (' + delRes.getStatusCode() + '): ' + delRes.getBody());
             }
-            update existingCommits;
+
+            List<Commit__c> existingCommits = [
+                SELECT Id, Status__c
+                FROM Commit__c
+                WHERE User_Story_Name__c = :userStoryId
+                AND Status__c != 'Obsolete'
+            ];
+            if (!existingCommits.isEmpty()) {
+                for (Commit__c c : existingCommits) c.Status__c = 'Obsolete';
+                update existingCommits;
+            }
+
+            return new Map<String, Object>{
+                'branchDeleted'   => branchDeleted,
+                'closedPrCount'   => closedPrCount,
+                'obsoleteCommits' => existingCommits.size()
+            };
+
+        } catch (AuraHandledException e) {
+            throw e;
+        } catch (Exception e) {
+            throw createAuraException('deleteFeatureBranchAndClosePR: ' + e.getMessage());
         }
-
-        return new Map<String, Object>{
-            'branchDeleted'   => branchDeleted,
-            'closedPrCount'   => closedPrCount,
-            'obsoleteCommits' => existingCommits.size()
-        };
-
-    } catch (AuraHandledException e) {
-        throw e;
-    } catch (Exception e) {
-        throw createAuraException('deleteFeatureBranchAndClosePR: ' + e.getMessage());
     }
-}
+
     // ═══════════════════════════════════════════════════════════
     // GitHub: Push Multiple Files
     // ═══════════════════════════════════════════════════════════
     @AuraEnabled
-    public static String pushMultipleFilesToGitHub(String branchName, String commitMessage, List<Map<String, String>> files, String userStoryId) {
+    public static String pushMultipleFilesToGitHub(
+            String branchName, String commitMessage,
+            List<Map<String, String>> files, String userStoryId) {
         try {
             GitHub_Connection__c conn  = getConnectionFromUserStory(userStoryId);
             String               owner = conn.Repo_Owner__c;
@@ -810,82 +802,83 @@ public static Map<String, Object> deleteFeatureBranchAndClosePR(String branchNam
     }
 
     // ═══════════════════════════════════════════════════════════
-    // ✅ UPDATED — Save Commit + Component Records (branchName added)
+    // Save Commit + Component Records
     // ═══════════════════════════════════════════════════════════
     @AuraEnabled
-public static String saveCommitAndComponentRecords(
-        String commitSha,
-        String commitMessage,
-        String branchName,
-        String userStoryId,
-        List<Map<String, String>> components) {
-    try {
-        if (String.isBlank(commitSha))   throw createAuraException('Commit SHA is blank');
-        if (String.isBlank(userStoryId)) throw createAuraException('User Story ID is blank');
-        if (components == null || components.isEmpty()) throw createAuraException('Components list is empty');
+    public static String saveCommitAndComponentRecords(
+            String commitSha,
+            String commitMessage,
+            String branchName,
+            String userStoryId,
+            List<Map<String, String>> components) {
+        try {
+            if (String.isBlank(commitSha))
+                throw createAuraException('Commit SHA is blank');
+            if (String.isBlank(userStoryId))
+                throw createAuraException('User Story ID is blank');
+            if (components == null || components.isEmpty())
+                throw createAuraException('Components list is empty');
 
-        // ✅ Status = Set the new commit as Active
-        Commit__c commitRec = new Commit__c(
-            Commit_ID__c       = commitSha,
-            Commit_Message__c  = commitMessage,
-            Branch_Name__c     = branchName,
-            User_Story_Name__c = userStoryId,
-            Status__c          = 'Active'
-        );
-        insert commitRec;
+            Commit__c commitRec = new Commit__c(
+                Commit_ID__c       = commitSha,
+                Commit_Message__c  = commitMessage,
+                Branch_Name__c     = branchName,
+                User_Story_Name__c = userStoryId,
+                Status__c          = 'Active'
+            );
+            insert commitRec;
 
-        List<String> componentNames = new List<String>();
-        for (Map<String, String> comp : components) {
-            componentNames.add(comp.get('name'));
-        }
-
-        List<Component__c> existingComponents = [
-            SELECT Id, Component_Name__c, Commit_ID__c, Metadata_Type__c
-            FROM Component__c
-            WHERE User_Story_Name__c = :userStoryId
-            AND Component_Name__c IN :componentNames
-        ];
-
-        Map<String, Component__c> existingMap = new Map<String, Component__c>();
-        for (Component__c ec : existingComponents) {
-            existingMap.put(ec.Component_Name__c, ec);
-        }
-
-        List<Component__c> toInsert = new List<Component__c>();
-        List<Component__c> toUpdate = new List<Component__c>();
-
-        for (Map<String, String> comp : components) {
-            String compName = comp.get('name');
-            String compType = comp.containsKey('metadataType') ? comp.get('metadataType') : '';
-
-            if (existingMap.containsKey(compName)) {
-                Component__c existing = existingMap.get(compName);
-                existing.Commit_ID__c     = commitSha;
-                existing.Metadata_Type__c = compType;
-                toUpdate.add(existing);
-            } else {
-                toInsert.add(new Component__c(
-                    Component_Name__c  = compName,
-                    Commit_ID__c       = commitSha,
-                    Metadata_Type__c   = compType,
-                    User_Story_Name__c = userStoryId
-                ));
+            List<String> componentNames = new List<String>();
+            for (Map<String, String> comp : components) {
+                componentNames.add(comp.get('name'));
             }
+
+            List<Component__c> existingComponents = [
+                SELECT Id, Component_Name__c, Commit_ID__c, Metadata_Type__c
+                FROM Component__c
+                WHERE User_Story_Name__c = :userStoryId
+                AND Component_Name__c IN :componentNames
+            ];
+
+            Map<String, Component__c> existingMap = new Map<String, Component__c>();
+            for (Component__c ec : existingComponents) {
+                existingMap.put(ec.Component_Name__c, ec);
+            }
+
+            List<Component__c> toInsert = new List<Component__c>();
+            List<Component__c> toUpdate = new List<Component__c>();
+
+            for (Map<String, String> comp : components) {
+                String compName = comp.get('name');
+                String compType = comp.containsKey('metadataType') ? comp.get('metadataType') : '';
+                if (existingMap.containsKey(compName)) {
+                    Component__c existing     = existingMap.get(compName);
+                    existing.Commit_ID__c     = commitSha;
+                    existing.Metadata_Type__c = compType;
+                    toUpdate.add(existing);
+                } else {
+                    toInsert.add(new Component__c(
+                        Component_Name__c  = compName,
+                        Commit_ID__c       = commitSha,
+                        Metadata_Type__c   = compType,
+                        User_Story_Name__c = userStoryId
+                    ));
+                }
+            }
+
+            if (!toInsert.isEmpty()) insert toInsert;
+            if (!toUpdate.isEmpty()) update toUpdate;
+            return commitRec.Id;
+
+        } catch (AuraHandledException e) {
+            throw e;
+        } catch (Exception e) {
+            throw createAuraException('saveCommitAndComponentRecords: ' + e.getMessage());
         }
-
-        if (!toInsert.isEmpty()) insert toInsert;
-        if (!toUpdate.isEmpty()) update toUpdate;
-
-        return commitRec.Id;
-
-    } catch (AuraHandledException e) {
-        throw e;
-    } catch (Exception e) {
-        throw createAuraException('saveCommitAndComponentRecords: ' + e.getMessage());
     }
-}
+
     // ═══════════════════════════════════════════════════════════
-    // ✅ NEW — Create or View PR for User Story
+    // Create or View PR for User Story
     // ═══════════════════════════════════════════════════════════
     @AuraEnabled(cacheable=false)
     public static Map<String, Object> createPRForUserStory(String userStoryId) {
@@ -895,22 +888,21 @@ public static String saveCommitAndComponentRecords(
                 FROM Commit__c
                 WHERE User_Story_Name__c = :userStoryId
                 AND Branch_Name__c != null
-                AND Status__c != 'Obsolete' 
+                AND Status__c != 'Obsolete'
                 ORDER BY CreatedDate DESC
                 LIMIT 1
             ];
 
             if (commits.isEmpty() || String.isBlank(commits[0].Branch_Name__c)) {
                 throw createAuraException(
-                    'No commit found. Please deploy using the Deployment Tool first.'
-                );
+                    'No commit found. Please deploy using the Deployment Tool first.');
             }
 
-            String branchName = commits[0].Branch_Name__c;
-            GitHub_Connection__c conn  = getConnectionFromUserStory(userStoryId);
-            String               owner = conn.Repo_Owner__c;
-            String               repo  = conn.Repo_Name__c;
-            String               token = conn.Access_Token__c;
+            String               branchName = commits[0].Branch_Name__c;
+            GitHub_Connection__c conn       = getConnectionFromUserStory(userStoryId);
+            String               owner      = conn.Repo_Owner__c;
+            String               repo       = conn.Repo_Name__c;
+            String               token      = conn.Access_Token__c;
 
             HttpResponse res = githubGet(token,
                 repoPath(owner, repo,
@@ -931,19 +923,15 @@ public static String saveCommitAndComponentRecords(
             }
 
             String defaultBranch = getDefaultBranch(token, owner, repo);
-
             String prTitle = '';
             try {
                 User_Story_Name__c us = [
                     SELECT Name, Title__c
                     FROM User_Story_Name__c
-                    WHERE Id = :userStoryId
-                    LIMIT 1
+                    WHERE Id = :userStoryId LIMIT 1
                 ];
                 prTitle = String.isNotBlank(us.Title__c) ? us.Title__c : us.Name;
-            } catch (Exception ex) {
-                prTitle = '';
-            }
+            } catch (Exception ex) { prTitle = ''; }
 
             String compareUrl =
                 'https://github.com/' + owner + '/' + repo +
@@ -951,13 +939,9 @@ public static String saveCommitAndComponentRecords(
                 EncodingUtil.urlEncode(branchName, 'UTF-8') +
                 '?expand=1' +
                 (String.isNotBlank(prTitle)
-                    ? '&title=' + EncodingUtil.urlEncode(prTitle, 'UTF-8')
-                    : '');
+                    ? '&title=' + EncodingUtil.urlEncode(prTitle, 'UTF-8') : '');
 
-            return new Map<String, Object>{
-                'url'   => compareUrl,
-                'isNew' => true
-            };
+            return new Map<String, Object>{ 'url' => compareUrl, 'isNew' => true };
 
         } catch (AuraHandledException e) {
             throw e;
@@ -966,14 +950,15 @@ public static String saveCommitAndComponentRecords(
         }
     }
 
+    // ═══════════════════════════════════════════════════════════
+    // Get User Story Name
+    // ═══════════════════════════════════════════════════════════
     @AuraEnabled(cacheable=false)
     public static String getUserStoryName(String userStoryId) {
         try {
             User_Story_Name__c us = [
-                SELECT Name
-                FROM User_Story_Name__c
-                WHERE Id = :userStoryId
-                LIMIT 1
+                SELECT Name FROM User_Story_Name__c
+                WHERE Id = :userStoryId LIMIT 1
             ];
             return us.Name;
         } catch (Exception e) {
@@ -1000,8 +985,7 @@ public static String saveCommitAndComponentRecords(
                                Source_Org__r.Org_Name__c,
                                Target_Org__r.Org_Name__c
                         FROM User_Story_Name__c
-                        WHERE Id = :userStoryId
-                        LIMIT 1
+                        WHERE Id = :userStoryId LIMIT 1
                     ];
                     prBody =
                         '👤 Deployed By  : ' + deployedBy + '\n' +
@@ -1024,10 +1008,8 @@ public static String saveCommitAndComponentRecords(
             HttpResponse res = githubPost(conn.Access_Token__c, 'POST',
                 repoPath(conn.Repo_Owner__c, conn.Repo_Name__c, '/pulls'),
                 new Map<String, Object>{
-                    'title' => title,
-                    'head'  => branchName,
-                    'base'  => defaultBranch,
-                    'body'  => prBody
+                    'title' => title, 'head' => branchName,
+                    'base'  => defaultBranch, 'body' => prBody
                 });
             checkGitHubRateLimit(res, 'createPullRequest');
             if (res.getStatusCode() != 201)
@@ -1101,16 +1083,18 @@ public static String saveCommitAndComponentRecords(
         }
     }
 
-    private static List<Map<String, Object>> getPrFiles(String token, String owner, String repo, Integer prNumber) {
+    private static List<Map<String, Object>> getPrFiles(
+            String token, String owner, String repo, Integer prNumber) {
         List<Map<String, Object>> files = new List<Map<String, Object>>();
         try {
-            HttpResponse res = githubGet(token, repoPath(owner, repo, '/pulls/' + prNumber + '/files?per_page=100'));
+            HttpResponse res = githubGet(token,
+                repoPath(owner, repo, '/pulls/' + prNumber + '/files?per_page=100'));
             if (res.getStatusCode() != 200) return files;
             for (Object f : (List<Object>) JSON.deserializeUntyped(res.getBody())) {
                 Map<String, Object> fileMap  = (Map<String, Object>) f;
                 String              filePath = String.valueOf(fileMap.get('filename'));
                 if (filePath == null || filePath.endsWith('package.xml')) continue;
-                String componentName = extractComponentName(filePath);    
+                String componentName = extractComponentName(filePath);
                 if (String.isNotBlank(componentName))
                     files.add(new Map<String, Object>{
                         'path' => filePath, 'name' => componentName,
@@ -1168,7 +1152,8 @@ public static String saveCommitAndComponentRecords(
     // Sync Deployment Status
     // ═══════════════════════════════════════════════════════════
     @AuraEnabled
-    public static String syncDeploymentStatus(String logId, String branchName, String userStoryId) {
+    public static String syncDeploymentStatus(
+            String logId, String branchName, String userStoryId) {
         try {
             GitHub_Connection__c conn        = getConnectionFromUserStory(userStoryId);
             String               finalStatus = 'Failed';
@@ -1201,6 +1186,128 @@ public static String saveCommitAndComponentRecords(
     }
 
     // ═══════════════════════════════════════════════════════════
+    // ⛔ TEMPORARILY DISABLED — Deploy to Target Org
+    // ═══════════════════════════════════════════════════════════
+    /*
+    @AuraEnabled
+    public static String startDeployToTargetOrg(
+            String zipBase64, String accessToken, String instanceUrl) {
+        try {
+            String soap =
+                '<?xml version="1.0" encoding="utf-8"?>' +
+                '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:met="http://soap.sforce.com/2006/04/metadata">' +
+                '<soapenv:Header><met:SessionHeader><met:sessionId>' + accessToken + '</met:sessionId></met:SessionHeader></soapenv:Header>' +
+                '<soapenv:Body><met:deploy>' +
+                '<met:ZipFile>' + zipBase64 + '</met:ZipFile>' +
+                '<met:DeployOptions>' +
+                '<met:allowMissingFiles>false</met:allowMissingFiles>' +
+                '<met:autoUpdatePackage>false</met:autoUpdatePackage>' +
+                '<met:checkOnly>false</met:checkOnly>' +
+                '<met:ignoreWarnings>true</met:ignoreWarnings>' +
+                '<met:performRetrieve>false</met:performRetrieve>' +
+                '<met:purgeOnDelete>false</met:purgeOnDelete>' +
+                '<met:rollbackOnError>true</met:rollbackOnError>' +
+                '<met:runAllTests>false</met:runAllTests>' +
+                '<met:singlePackage>true</met:singlePackage>' +
+                '</met:DeployOptions>' +
+                '</met:deploy></soapenv:Body></soapenv:Envelope>';
+
+            HttpRequest req = new HttpRequest();
+            req.setEndpoint(instanceUrl + '/services/Soap/m/' + API_VERSION);
+            req.setMethod('POST');
+            req.setHeader('Content-Type', 'text/xml; charset=UTF-8');
+            req.setHeader('SOAPAction', '""');
+            req.setBody(soap);
+            req.setTimeout(TIMEOUT_MS);
+
+            HttpResponse res = new Http().send(req);
+            if (res.getStatusCode() != 200) {
+                String fault = extractTagValue(res.getBody(), 'faultstring');
+                throw createAuraException('Deploy Failed: ' + (fault != null ? fault : res.getBody()));
+            }
+            String jobId = extractTagValue(res.getBody(), 'id');
+            if (String.isBlank(jobId)) throw createAuraException('Deploy job ID is blank.');
+            return jobId;
+        } catch (AuraHandledException e) {
+            throw e;
+        } catch (Exception e) {
+            throw createAuraException('startDeployToTargetOrg: ' + e.getMessage());
+        }
+    }
+    */
+
+    // ═══════════════════════════════════════════════════════════
+    // ⛔ TEMPORARILY DISABLED — Check Deploy Status
+    // ═══════════════════════════════════════════════════════════
+    /*
+    @AuraEnabled
+    public static Map<String, Object> checkDeployStatus(
+            String jobId, String accessToken, String instanceUrl) {
+        try {
+            String soap =
+                '<?xml version="1.0" encoding="utf-8"?>' +
+                '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:met="http://soap.sforce.com/2006/04/metadata">' +
+                '<soapenv:Header><met:SessionHeader><met:sessionId>' + accessToken + '</met:sessionId></met:SessionHeader></soapenv:Header>' +
+                '<soapenv:Body><met:checkDeployStatus>' +
+                '<met:asyncProcessId>' + jobId + '</met:asyncProcessId>' +
+                '<met:includeDetails>true</met:includeDetails>' +
+                '</met:checkDeployStatus></soapenv:Body></soapenv:Envelope>';
+
+            HttpRequest req = new HttpRequest();
+            req.setEndpoint(instanceUrl + '/services/Soap/m/' + API_VERSION);
+            req.setMethod('POST');
+            req.setHeader('Content-Type', 'text/xml; charset=UTF-8');
+            req.setHeader('SOAPAction', '""');
+            req.setBody(soap);
+            req.setTimeout(TIMEOUT_MS);
+
+            HttpResponse res  = new Http().send(req);
+            String       body = res.getBody();
+            if (res.getStatusCode() != 200) {
+                String fault = extractTagValue(body, 'faultstring');
+                throw createAuraException('checkDeployStatus Error: ' + (fault != null ? fault : body));
+            }
+
+            String  status   = extractTagValue(body, 'status');
+            Boolean done     = status == 'Succeeded' || status == 'Failed' || status == 'Canceled';
+            String  errorMsg = '';
+
+            if (status == 'Failed') {
+                String problem  = extractTagValue(body, 'problem');
+                String fileName = extractTagValue(body, 'fileName');
+                if (String.isNotBlank(problem)) {
+                    errorMsg = (String.isNotBlank(fileName) ? fileName + ': ' : '') + problem;
+                } else {
+                    errorMsg = extractTagValue(body, 'errorMessage');
+                    if (String.isBlank(errorMsg)) errorMsg = 'Deploy failed. Check target org logs.';
+                }
+            }
+
+            Integer numberComponentsDeployed = 0;
+            Integer numberComponentsTotal    = 0;
+            try {
+                String deployedStr = extractTagValue(body, 'numberComponentsDeployed');
+                String totalStr    = extractTagValue(body, 'numberComponentsTotal');
+                if (String.isNotBlank(deployedStr)) numberComponentsDeployed = Integer.valueOf(deployedStr);
+                if (String.isNotBlank(totalStr))    numberComponentsTotal    = Integer.valueOf(totalStr);
+            } catch (Exception ex) {}
+
+            return new Map<String, Object>{
+                'status'                   => status,
+                'done'                     => done,
+                'errorMessage'             => errorMsg,
+                'numberComponentsDeployed' => numberComponentsDeployed,
+                'numberComponentsTotal'    => numberComponentsTotal
+            };
+        } catch (AuraHandledException e) {
+            throw e;
+        } catch (Exception e) {
+            throw createAuraException('checkDeployStatus: ' + e.getMessage());
+        }
+    }
+    */
+
+    // ═══════════════════════════════════════════════════════════
     // UTILITY METHODS
     // ═══════════════════════════════════════════════════════════
     private static HttpResponse dynamicGet(String instanceUrl, String accessToken, String path) {
@@ -1224,7 +1331,8 @@ public static String saveCommitAndComponentRecords(
         return VALID_METADATA_TYPES.contains(metadataType) ? metadataType : 'Other';
     }
 
-    private static Map<String, String> addAuditFields(Map<String, String> entry, Map<String, Object> r) {
+    private static Map<String, String> addAuditFields(
+            Map<String, String> entry, Map<String, Object> r) {
         String createdDate = r.get('CreatedDate') != null ? String.valueOf(r.get('CreatedDate')) : '';
         if (String.isNotBlank(createdDate) && createdDate.length() >= 10) createdDate = createdDate.substring(0, 10);
         entry.put('createdDate', createdDate);
@@ -1242,7 +1350,8 @@ public static String saveCommitAndComponentRecords(
         return entry;
     }
 
-    private static String resolveComponentName(Map<String, Object> r, String metadataType, String nameField) {
+    private static String resolveComponentName(
+            Map<String, Object> r, String metadataType, String nameField) {
         String name = '';
         if (metadataType == 'ValidationRule') {
             String vName = String.valueOf(r.get('ValidationName'));
@@ -1261,7 +1370,11 @@ public static String saveCommitAndComponentRecords(
         } else if (metadataType == 'CustomLabel') {
             name = String.valueOf(r.get('Name'));
         } else {
-            name = firstNonNull(new List<String>{ String.valueOf(r.get(nameField)), String.valueOf(r.get('Name')), String.valueOf(r.get('DeveloperName')) });
+            name = firstNonNull(new List<String>{
+                String.valueOf(r.get(nameField)),
+                String.valueOf(r.get('Name')),
+                String.valueOf(r.get('DeveloperName'))
+            });
         }
         return name;
     }
@@ -1282,7 +1395,8 @@ public static String saveCommitAndComponentRecords(
 
     private static String extractMetadataType(String filePath) {
         if (String.isBlank(filePath)) return 'Unknown';
-        for (String part : filePath.split('/')) if (FOLDER_TYPE_MAP.containsKey(part)) return FOLDER_TYPE_MAP.get(part);
+        for (String part : filePath.split('/'))
+            if (FOLDER_TYPE_MAP.containsKey(part)) return FOLDER_TYPE_MAP.get(part);
         return 'Metadata';
     }
 
